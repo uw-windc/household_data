@@ -3,18 +3,18 @@
 # ------------------------------------------------------------------------------
 
 output_directory <- "cps"
-
 if (!dir.exists(output_directory)) {
   dir.create(output_directory)
 }
 
+windc_core_data_path <- "C:\\Users\\Mitch\\Documents\\WiNDC\\windc_build\\core\\WiNDCdatabase.gdx"
 
 min_year <- 2000
 max_year <- 2024
 
 # install needed packages
 list.of.packages <- 
-  c("tidyverse","cpsR","survey","bea.R")
+  c("tidyverse","cpsR","survey","bea.R","reldist","httr2","progress")
 
 new.packages <- 
   list.of.packages[!(list.of.packages %in% installed.packages()[,"Package"])]
@@ -36,9 +36,6 @@ bea.key = "12C8FE9E-DF75-4515-B170-296AB4E9AB93"
 # years of needed data (asec does not exist prior to 2001. estimates from 
 # datasets between 2001 and 2004 are estimated.)
 years = min_year:max_year
-
-# pick income upper bounds for categories to generate population information
-upper_bounds = c(25000, 50000, 75000, 150000, Inf)
 
 # income variables pre 2019 (retirement income variables redefined in 2019)
 cps.vars.pre2019 = c("hwsval",  # "wages and salaries"
@@ -95,23 +92,9 @@ cps.rw =   c("gestfips", # state fips
              "pppos",    # person identifier
              "marsupwt") # asec supplement final weight
 
-# first verify that sum of income categories equals total household 
-# income (commented out)
 
-# year = 2021
-# cpsasec <- get_asec(year+1, vars = c(cps.vars.post2019,cps.rw), key = cps.key, tibble=FALSE)
-# cpsasec.total <- subset(cpsasec, select = c(htotval))
-# cpsasec.cat <- subset(cpsasec, select = c(cps.vars.post2019)) 
-# cpsasec.cat <- subset(cpsasec.cat, select = c(-htotval)) %>%
-#    mutate(htotval_dis = rowSums(across())) %>%
-#    select(htotval_dis)
-# cpsasec.total = cbind(cpsasec.total,cpsasec.cat)
-# cpsasec.total$diff = cpsasec.total$htotval - cpsasec.total$htotval_dis
-# cpsasec.total$pct = 100 * cpsasec.total$diff / cpsasec.total$htotval
-# max(cpsasec.total$pct)
-
-## return the total reported income and share of total by income quantile for the
-## specified year
+# return the total reported income and share of total by income quantile for the
+# specified year
 get.shares = function(year) {
 
   # download and process the cps march supplement for the year after requested
@@ -124,8 +107,8 @@ get.shares = function(year) {
 
   # add column for aggregate retirement distributions to align datasets
   # if (year >= 2018) {
-  #   cpsasec$hretval = cpsasec$hdstval + cpsasec$hpenval + cpsasec$hannval
-  #   cps.vars.post2019.add = c(cps.vars.post2019,"hretval")
+  #  cpsasec$hretval = cpsasec$hdstval + cpsasec$hpenval + cpsasec$hannval
+  #  cps.vars.post2019.add = c(cps.vars.post2019,"hretval")
   # }
   cps.vars.post2019.add = cps.vars.post2019
 
@@ -134,16 +117,74 @@ get.shares = function(year) {
 
   # extract the household file with representative persons
   cpsasec = cpsasec[cpsasec$pppos==41,]
-
-  # survey design based on the replicate weights
-  # svy = svrepdesign(data=cpsasec,weight=~marsupwt,repweights='pwwgt[0-9]+',
-  #                   type='JK1',scale=4/60,rscales=rep(1, 161),mse=TRUE)
+  
+  # generate variable based on cbo definition of income (size adjusted income 
+  # before taxes and transfers), which is defined as:
+  #   income before taxes and transfers
+  #   = 
+  #   market income:  labor income + business income + capital income (including capital gains)
+  #                 + income received in retirement for past services
+  #                 + income from other nongovernmental sources
+  #   +
+  #   social insurance benefits: 
+  #                   social security + medicare + unemployment insurance
+  #                 + workers compensation
+  # 
+  # N.B.: this definition of income does not include means-tested transfers 
+  # (medicaid, snap, supplemental social insurance, housing assistance), and 
+  # tax payments.
+  # 
+  # using just cps data, we will not capture some of these components (capital
+  # gains, medicare)
+  if (year < 2018) {
+    cpsasec$cbo_income = 
+      cpsasec$hwsval +  # wages and salaries
+      cpsasec$hseval +  # self-employment (nonfarm)
+      cpsasec$hfrval +  # self-employment farm
+      cpsasec$hretval + # retirement income
+      cpsasec$hintval + # interest
+      cpsasec$hdivval + # dividends
+      cpsasec$hrntval + # rents
+      cpsasec$hoival +  # other income
+      cpsasec$hssval +  # social security
+      cpsasec$hucval +  # unemployment compensation
+      cpsasec$hwcval    # workers compensation
+  } else {
+    cpsasec$cbo_income = 
+      cpsasec$hwsval +  # wages and salaries
+      cpsasec$hseval +  # self-employment (nonfarm)
+      cpsasec$hfrval +  # self-employment farm
+      cpsasec$hdstval + # retirement distributions
+      cpsasec$hpenval + # pension income
+      cpsasec$hannval + # annuities
+      cpsasec$hintval + # interest
+      cpsasec$hdivval + # dividends
+      cpsasec$hrntval + # rents
+      cpsasec$hoival +  # other income
+      cpsasec$hssval +  # social security
+      cpsasec$hucval +  # unemployment compensation
+      cpsasec$hwcval    # workers compensation
+  }
+  
+  # compute quantiles
+  quantiles = seq(1/5,(5-1)/5, by=1/5)
+  bounds = wtd.quantile(cpsasec$cbo_income, q=quantiles, weight=cpsasec$marsupwt)
 
   # add household label to each entry
-  bounds <- c(-Inf,upper_bounds)
+  upper_bounds = c(bounds,Inf)
+  bounds <- c(-Inf,bounds,Inf)
   for (i in 1:length(bounds))
-    cpsasec$hh[cpsasec$htotval>bounds[i] &
-                 cpsasec$htotval<=bounds[i+1]] = paste0("hh",i)
+    cpsasec$hh[cpsasec$cbo_income>bounds[i] &
+                 cpsasec$cbo_income<=bounds[i+1]] = paste0("hh",i)
+
+  # save household label to upper bound mapping for tax rate calculations
+  hh.inc = data.frame(value = upper_bounds)
+  for (i in 1:length(upper_bounds))
+    hh.inc$label[i] = paste0("hh",i)
+  hh.inc$year = year
+  
+  # remove cbo income estimate
+  cpsasec$cbo_income = NULL
 
   # scale income levels by the household weight
   if (year < 2018) {
@@ -198,7 +239,7 @@ get.shares = function(year) {
   numhh$year = year
   
   # function returns list of outputs
-  return(list(income=income,shares=shares,count=count,numhh=numhh))
+  return(list(income=income,shares=shares,count=count,numhh=numhh,hh.inc=hh.inc))
 
 }
 
@@ -235,12 +276,14 @@ income = NULL
 shares = NULL
 count = NULL
 numhh = NULL
+hh.inc = NULL
 for (year in years) {
   output = get.shares(year)
   income = rbind(income,output[["income"]])
   shares = rbind(shares,output[["shares"]])
   count = rbind(count,output[["count"]])
   numhh = rbind(numhh,output[["numhh"]])
+  hh.inc = rbind(hh.inc,output[["hh.inc"]])
 }
 
 # merge state names into income and shares data.frames
@@ -341,29 +384,30 @@ print(p)
 # save cps results
 # ------------------------------------------------------------------------------
 
-
-
-
 # income totals
 write.csv(income,
-          file.path(output_directory, paste0("cps_asec_income_totals_",min(years),"_",max(years),".csv")),
+          file.path(output_directory, paste0("cps_asec_income_totals.csv")),
           row.names=F)
 
 # income shares
 write.csv(shares,
-          file.path(output_directory, paste0("cps_asec_income_shares_",min(years),"_",max(years),".csv")),
+          file.path(output_directory, paste0("cps_asec_income_shares.csv")),
           row.names=F)
 
 # count of observations
 write.csv(count,
-          file.path(output_directory, paste0("cps_asec_income_counts_",min(years),"_",max(years),".csv")),
+          file.path(output_directory, paste0("cps_asec_income_counts.csv")),
           row.names=F)
 
 # number of households in u.s.
 write.csv(numhh,
-          file.path(output_directory, paste0("cps_asec_numberhh_",min(years),"_",max(years),".csv")),
+          file.path(output_directory, paste0("cps_asec_numberhh.csv")),
           row.names=F)
 
+# report household income cutoffs for chosen quantiles
+write.csv(hh.inc, 
+          file.path(output_directory, paste0("household_income_bins.csv")), 
+          row.names=FALSE)
 
 # ------------------------------------------------------------------------------
 # download/reconcile/save nipa income data
@@ -415,7 +459,6 @@ specs <- list(
   'Year' = paste(years, collapse=","),
   'ResultFormat' = 'json'
 )
-
 beadata <- data.frame(beaGet(specs))
 
 # convert data to long format
@@ -428,7 +471,7 @@ beadata$year = as.numeric(str_replace(beadata$year,"DataValue_",""))
 
 # keep all data, using gams to piece together needed components
 write.csv(beadata, 
-          file.path(output_directory, paste0("nipa_income_outlays_",min(years),"_",max(years),".csv")), 
+          file.path(output_directory, paste0("nipa_income_outlays.csv")), 
           row.names=FALSE)
 
 # define national average markup or fringe benefits relative to total employee 
@@ -443,7 +486,7 @@ nipa_fringe = nipa_fringe %>%
   mutate(markup = compen / wages) %>%
   select(year,markup)
 write.csv(nipa_fringe, 
-          file.path(output_directory, paste0("nipa_fringe_benefit_markup_",min(years),"_",max(years),".csv")), 
+          file.path(output_directory, paste0("nipa_fringe_benefit_markup.csv")), 
           row.names=FALSE)
 
 
@@ -451,8 +494,10 @@ write.csv(nipa_fringe,
 # read in windc totals from core database
 # ------------------------------------------------------------------------------
 
-system('gdxdump ../../../core/WiNDCdatabase.gdx output=ld0_windc.csv symb=ld0_ format=csv')
-system('gdxdump ../../../core/WiNDCdatabase.gdx output=kd0_windc.csv symb=kd0_ format=csv')
+ld0_out <- file.path(output_directory, "ld0_windc.csv")
+system(paste0('gdxdump ', windc_core_data_path, ' output=', ld0_out, ' symb=ld0_ format=csv'))
+kd0_out <- file.path(output_directory, "kd0_windc.csv")
+system(paste0('gdxdump ', windc_core_data_path, ' output=', kd0_out, ' symb=kd0_ format=csv'))
 
 abbr <- data.frame(
   r = c("US","AL","AK","AZ","AR","CA","CO","CT","DE","DC","FL","GA","HI","ID","IL",
@@ -469,13 +514,13 @@ abbr <- data.frame(
             "south carolina","south dakota","tennessee","texas","utah","vermont",
             "virginia","washington","west virginia","wisconsin","wyoming"))
 
-ld0 = read.csv(file=file.path("ld0_windc.csv")) %>%
+ld0 = read.csv(file=ld0_out) %>%
   group_by(yr,r) %>%
   summarize(value = sum(Val,na.rm=TRUE)*1e9) %>%
   rename("year"="yr") %>%
   left_join(abbr)
 
-kd0 = read.csv(file=file.path("kd0_windc.csv")) %>%
+kd0 = read.csv(file=kd0_out) %>%
   group_by(yr,r) %>%
   summarize(value = sum(Val,na.rm=TRUE)*1e9) %>%
   rename("year"="yr") %>%
@@ -693,7 +738,7 @@ ggsave(file.path("cps_vs_nipa_income_categories.png"),device="png",width=14,
       height=6, limitsize=FALSE)
 
 write.csv(nipa_cps,
-          file.path(output_directory, paste0("cps_vs_nipa_income_categories_",min(years),"_",max(years),".csv")), 
+          file.path(output_directory, paste0("cps_vs_nipa_income_categories.csv")), 
           row.names=FALSE)
 
 
