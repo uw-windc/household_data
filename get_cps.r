@@ -24,6 +24,8 @@ if(length(new.packages))
 
 lapply(list.of.packages, library, character.only = TRUE)
 
+source("create_graphs.r")
+
 # cps and bea api keys
 cps.key = "a69b1c9f95e30d420fcef94d191d649a340ca7f3"
 bea.key = "12C8FE9E-DF75-4515-B170-296AB4E9AB93"
@@ -304,82 +306,6 @@ count <- count %>% select(year,r,hh,n)
 numhh <- numhh %>% select(year,r,hh,numhh)
 numhh$state = NULL
 
-
-# ------------------------------------------------------------------------------
-# assess variable changes in retirement income
-# ------------------------------------------------------------------------------
-
-# combine variable ids with labels
-cps.vars.plot = rbind(
-                 c("hretval","retirement income"),
-                 c("hdstval","retirement distributions"),
-                 c("hpenval","pension income"),
-                 c("hannval","annuities"))
-
-cps.vars.plot = data.frame(source=cps.vars.plot[,1],
-                           description=cps.vars.plot[,2],
-                           stringsAsFactors=FALSE)
-
-# add the income source descriptions
-shares_plot = left_join(subset(shares,source %in% cps.vars.plot$source),
-                        cps.vars.plot,by="source")
-income_plot = left_join(subset(income,source %in% cps.vars.plot$source),
-                        cps.vars.plot,by="source")
-
-# set the ordering for the plot
-shares_plot$description = factor(shares_plot$description,
-                                 rev(cps.vars.plot$description))
-shares_plot$year = factor(shares_plot$year)
-
-income_plot$description = factor(income_plot$description,
-                                 rev(cps.vars.plot$description))
-income_plot$year = factor(income_plot$year)
-
-categories <- factor(c("hh1","hh2","hh3","hh4","hh5"))
-shares_plot$hh = factor(shares_plot$hh,rev(levels(categories)))
-shares_plot$r = factor(shares_plot$r)
-
-income_plot$hh = factor(income_plot$hh,rev(levels(categories)))
-income_plot$r = factor(income_plot$r)
-
-state_shares <- subset(shares_plot, r %in% "US")
-state_income <- subset(income_plot, r %in% "US")
-
-p = ggplot(state_shares)+
-  geom_bar(aes(y=year,x=value,fill=hh),stat="identity")+
-  scale_fill_brewer(palette="Set3") +
-  facet_grid(r~description, scales="free") +
-  labs(y="Year",x="Share of Total") +
-#  xlim(0,1) +
-  guides(fill=guide_legend(title="Household Categories",reverse=TRUE))+
-  theme(axis.line.x      = element_line(colour="black"),
-        axis.line.y      = element_line(colour="black"),
-        panel.grid.major = element_blank(),
-        panel.grid.minor = element_blank(),
-        panel.border     = element_blank(),
-        panel.background = element_blank(),
-        legend.box.just  = "left",
-        legend.key       = element_blank())
-print(p)
-
-p = ggplot(state_income)+
-  geom_bar(aes(y=year,x=value/1e9,fill=hh),stat="identity")+
-  scale_fill_brewer(palette="Set3") +
-  facet_grid(r~description, scales="fixed") +
-  labs(y="Year",x="billions $") +
-#  xlim(0,1) +
-  guides(fill=guide_legend(title="Household Categories",reverse=TRUE))+
-  theme(axis.line.x      = element_line(colour="black"),
-        axis.line.y      = element_line(colour="black"),
-        panel.grid.major = element_blank(),
-        panel.grid.minor = element_blank(),
-        panel.border     = element_blank(),
-        panel.background = element_blank(),
-        legend.box.just  = "left",
-        legend.key       = element_blank())
-print(p)
-
-
 # ------------------------------------------------------------------------------
 # save cps results
 # ------------------------------------------------------------------------------
@@ -408,6 +334,33 @@ write.csv(numhh,
 write.csv(hh.inc, 
           file.path(output_directory, paste0("household_income_bins.csv")), 
           row.names=FALSE)
+
+# ------------------------------------------------------------------------------
+# assess variable changes in retirement income
+# ------------------------------------------------------------------------------
+
+# Graphs. Offloaded to create_graphs.r
+
+p=shares.plot(file.path(output_directory, "cps_asec_income_shares.csv"))
+ggsave(
+  file.path("cps_asec_shares.png"),
+  plot = p,
+  device="png",
+  width=10,
+  height=6, 
+  limitsize=FALSE
+)
+
+p=shares.plot(file.path(output_directory,"cps_asec_income_totals.csv"))
+ggsave(
+  file.path("cps_asec_totals.png"),
+  plot = p,
+  device="png",
+  width=10,
+  height=6, 
+  limitsize=FALSE
+)
+
 
 # ------------------------------------------------------------------------------
 # download/reconcile/save nipa income data
@@ -535,6 +488,10 @@ kd0_windc = kd0 %>% group_by(year) %>% summarize(windc = sum(value))
 # ------------------------------------------------------------------------------
 
 # plot for comparison with nipa and cps/windc
+
+
+income = read.csv(file.path(output_directory, paste0("cps_asec_income_totals.csv")))
+  
 
 # aggregate cps data to national totals
 cps_totals = subset(income, r %in% "US") %>%
@@ -717,29 +674,21 @@ nipa_cps = rbind(nipa_cps_totinc, nipa_cps_wages,nipa_cps_farm, nipa_cps_nonfarm
 nipa_cps$category = factor(nipa_cps$category,
                            levels = unique(nipa_cps$category))
 nipa_cps$year = factor(nipa_cps$year)
-p = ggplot(nipa_cps)+
-  geom_bar(aes(x=year,y=pct_diff,fill=category),position="dodge",stat="identity",color="black")+
-  scale_fill_brewer(palette="Set3") +
-  labs(title="CPS vs. NIPA: Aggregate Income Categories", 
-       x="Year",y="% Difference from NIPA")+
-  guides(fill=guide_legend(title="Income Category",reverse=FALSE))+
-  facet_wrap(~category, ncol=4, scales="fixed")+
-  theme(axis.line.x      = element_line(colour="black"),
-        axis.line.y      = element_line(colour="black"),
-        axis.text.x      = element_text(angle=90),
-        panel.grid.major = element_blank(),
-        panel.grid.minor = element_blank(),
-        panel.border     = element_blank(),
-        panel.background = element_blank(),
-        legend.box.just  = "left",
-        legend.key       = element_blank())
-print(p)
-ggsave(file.path("cps_vs_nipa_income_categories.png"),device="png",width=14,
-      height=6, limitsize=FALSE)
 
 write.csv(nipa_cps,
           file.path(output_directory, paste0("cps_vs_nipa_income_categories.csv")), 
           row.names=FALSE)
+
+p = nipa.cps.plot(file.path(output_directory, paste0("cps_vs_nipa_income_categories.csv")))
+ggsave(file.path("cps_vs_nipa_income_categories.png"),device="png",width=14,
+  file.path("cps_vs_nipa_income_categories.png"),
+  plot = p,
+  device="png",
+  width=14,
+  height=6, 
+  limitsize=FALSE
+)
+
 
 
 # link windc categories and nipa accounts
@@ -766,28 +715,21 @@ nipa_windc_capital = subset(beadata, LineNumber %in% c("9","12","13")) %>%
 
 # plot and report difference between windc and nipa
 nipa_windc = rbind(nipa_windc_labor, nipa_windc_capital)
-p = ggplot(subset(nipa_windc, !(windc %in% NA)))+
-  geom_bar(aes(x=year,y=pct_diff,fill=category),position="dodge",stat="identity",color="black")+
-  scale_fill_brewer(palette="Set3") +
-  labs(title="WiNDC vs. NIPA: Aggregate Income Categories", 
-       x="Year",y="% Difference from NIPA",
-       subtitle="Difference in capital income -- foreign capital ownership, capital gains.") +
-  guides(fill=guide_legend(title="Income Category",reverse=TRUE))+
-  theme(axis.line.x      = element_line(colour="black"),
-        axis.line.y      = element_line(colour="black"),
-        panel.grid.major = element_blank(),
-        panel.grid.minor = element_blank(),
-        panel.border     = element_blank(),
-        panel.background = element_blank(),
-        legend.box.just  = "left",
-        legend.key       = element_blank())
-print(p)
-ggsave(file.path("windc_vs_nipa_income_categories.png"),device="png",width=10,
-      height=6, limitsize=FALSE)
+
 
 write.csv(nipa_windc,
         file.path(output_directory, "windc_vs_nipa_income_categories.csv"),
         row.names=FALSE)
+
+p = nipa.windc.plot(file.path(output_directory, "windc_vs_nipa_income_categories.csv"))
+ggsave(
+  file.path("windc_vs_nipa_income_categories.png"),
+  plot=p,
+  device="png",
+  width=10,
+  height=6, 
+  limitsize=FALSE)
+
 
 # report capital ownership shares
 cap_own = nipa_windc %>% 
@@ -830,117 +772,54 @@ cps.vars.plot = rbind(
   c("hoival","other income"),
   c("htotval","total household income"))
 
-cps.vars.plot = data.frame(
-  source=cps.vars.plot[,1],
-  description=cps.vars.plot[,2],
-  stringsAsFactors=FALSE)
+p=shares.plot(
+    file.path(output_directory, "cps/cps_asec_income_shares.csv"), 
+    cps.vars.plot=cps.vars.plot
+    )
+ggsave(
+  file.path("cps_asec_income_shares_nation.png"), 
+  plot = p, 
+  device="png",
+  width=20,
+  height=15)
 
-# add the income source descriptions
-shares_plot = left_join(shares,cps.vars.plot,by="source")
+p=shares.plot(
+    file.path(output_directory, "cps_asec_income_shares.csv"), 
+    cps.vars.plot=cps.vars.plot, 
+    state_level = TRUE
+    )
+ggsave(
+  file.path("cps_asec_income_shares_state.png"), 
+  plot = p, 
+  device="png",
+  width=50,
+  height=60, 
+  limitsize=FALSE)
 
-# set the ordering for the plot
-shares_plot$description = factor(shares_plot$description,
-                                 rev(cps.vars.plot$description))
 
-shares_plot$year = factor(shares_plot$year)
+p = counts.plot(
+    file.path(output_directory, "cps_asec_income_counts.csv"),
+    state_level = TRUE
+    )
+ggsave(
+  file.path("cps_asec_countobs_state.png"),
+  plot = p,
+  device="png",
+  width=25,
+  height=20)
 
-categories <- factor(c("hh1","hh2","hh3","hh4","hh5"))
-shares_plot$hh = factor(shares_plot$hh,rev(levels(categories)))
-shares_plot$r = factor(shares_plot$r)
-
-# separate shares
-state_shares <- subset(shares_plot, !(r %in% "US"))
-nation_shares <- subset(shares_plot, (r %in% "US"))
-
-# plot the shares by income source, decile and state
-p = ggplot(state_shares)+
-  geom_bar(aes(y=r,x=value,fill=hh),stat="identity")+
-  scale_fill_brewer(palette="Set3") +
-  facet_grid(year~description, scales="free") +
-  labs(y="State",x="Share of Total") +
-#  xlim(0,1) +
-  guides(fill=guide_legend(title="Household Categories",reverse=TRUE))+
-  theme(axis.line.x      = element_line(colour="black"),
-        axis.line.y      = element_line(colour="black"),
-        panel.grid.major = element_blank(),
-        panel.grid.minor = element_blank(),
-        panel.border     = element_blank(),
-        panel.background = element_blank(),
-        legend.box.just  = "left",
-        legend.key       = element_blank())
-print(p)
-ggsave(file.path("cps_asec_income_shares_state.png"),device="png",width=50,
-      height=60, limitsize=FALSE)
-
-# plot the shares by income source and decile
-p = ggplot(nation_shares)+
-  geom_bar(aes(y=year,x=value,fill=hh),stat="identity")+
-  facet_wrap(~description,nrow=4) +
-  scale_fill_brewer(palette="Set3") +
-  labs(y="years",x="Share of Total") +
-#   xlim(0,1.1) +
-  guides(fill=guide_legend(title="Household Categories",reverse=TRUE))+
-  theme(axis.line.x      = element_line(colour="black"),
-        axis.line.y      = element_line(colour="black"),
-        panel.grid.major = element_blank(),
-        panel.grid.minor = element_blank(),
-        panel.border     = element_blank(),
-        panel.background = element_blank(),
-        legend.box.just  = "left",
-        legend.key       = element_blank())
-print(p)
-ggsave(file.path("cps_asec_income_shares_nation.png"),device="png",width=20,
-      height=15)
-
-## define plotting parameter
-count_plot <- count
-
-## characterize factors
-categories <- factor(c("hh1","hh2","hh3","hh4","hh5"))
-count_plot$hh = factor(count_plot$hh,rev(levels(categories)))
-count_plot$r = factor(count_plot$r)
-count_plot$year = factor(count_plot$year)
-
-## separate shares
-state_count <- subset(count_plot, !(r %in% "US"))
-nation_count <- subset(count_plot, (r %in% "US"))
-
-# plot the counts by income source, decile and state
-p = ggplot(state_count)+
-  geom_bar(aes(y=r,x=n,fill=hh),stat="identity")+
-  scale_fill_brewer(palette="Set3") +
-  labs(y="State",x="Number of Observations") +
-  facet_wrap(~year,nrow=1) +
-  guides(fill=guide_legend(title="Quintile",reverse=TRUE))+
-  theme(axis.line.x      = element_line(colour="black"),
-        axis.line.y      = element_line(colour="black"),
-        panel.grid.major = element_blank(),
-        panel.grid.minor = element_blank(),
-        panel.border     = element_blank(),
-        panel.background = element_blank(),
-        legend.box.just  = "left",
-        legend.key       = element_blank())
-print(p)
-ggsave(file.path("cps_asec_countobs_state.png"),device="png",width=25,
-       height=20)
 
 # plot the counts by income source and decile
-p = ggplot(nation_count)+
-  geom_bar(aes(y=year,x=n,fill=hh),stat="identity")+
-  scale_fill_brewer(palette="Set3") +
-  labs(y="Year",x="N") +
-  guides(fill=guide_legend(title="Quintiles",reverse=TRUE))+
-  theme(axis.line.x      = element_line(colour="black"),
-        axis.line.y      = element_line(colour="black"),
-        panel.grid.major = element_blank(),
-        panel.grid.minor = element_blank(),
-        panel.border     = element_blank(),
-        panel.background = element_blank(),
-        legend.box.just  = "left",
-        legend.key       = element_blank())
-print(p)
-ggsave(file.path("cps_asec_countobs_nation.png"),device="png",width=12,
-       height=8)
+p = counts.plot(
+    file.path(output_directory, "cps_asec_income_counts.csv"),
+    state_level = FALSE
+    )
+ggsave(
+  file.path("cps_asec_countobs_nation.png"),
+  plot = p,
+  device="png",
+  width=12,
+  height=8)
 
 
 # ------------------------------------------------------------------------------
